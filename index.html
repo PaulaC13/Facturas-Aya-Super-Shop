@@ -70,7 +70,7 @@
 
   label{display:block; font-size:12.5px; color:var(--muted); margin:14px 0 5px; font-weight:600;}
   label:first-of-type{margin-top:4px;}
-  input[type=text], input[type=number], input[type=date], select{
+  input[type=text], input[type=number], input[type=date], input[type=password], select{
     width:100%; padding:11px 12px; font-size:15px; border-radius:9px;
     border:1px solid var(--line); background:#fff; color:var(--ink); font-family:inherit;
   }
@@ -118,6 +118,7 @@
   .link{border:none; background:none; color:var(--forest); text-decoration:underline; cursor:pointer; font-size:12.5px; padding:0; font-family:inherit;}
   .aviso{color:var(--warn-ink); font-weight:600;}
 </style>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 </head>
 <body>
 <div class="app ui">
@@ -140,6 +141,7 @@
 
   <div class="tabs">
     <div class="tab active" id="tabCargar" onclick="showTab('cargar')">Cargar factura</div>
+    <div class="tab" id="tabMov" onclick="showTab('mov')">Otro movimiento</div>
     <div class="tab" id="tabLista" onclick="showTab('lista')">Ver cargadas</div>
   </div>
 
@@ -164,7 +166,14 @@
     </div>
 
     <div class="card" id="formCard" style="display:none;">
-      <label style="margin-top:0;">Proveedor</label>
+      <label style="margin-top:0;">Tipo de comprobante</label>
+      <div class="pillrow" id="tipoDocRow">
+        <div class="pill selected" data-val="Factura" onclick="elegirTipoDoc(this)">Factura</div>
+        <div class="pill" data-val="Nota de crédito" onclick="elegirTipoDoc(this)">Nota de crédito</div>
+      </div>
+      <div id="tipoDocHint" class="sub" style="margin-top:4px;"></div>
+
+      <label>Proveedor</label>
       <div class="provbox" id="provBox"></div>
       <datalist id="proveedoresList"></datalist>
 
@@ -216,17 +225,62 @@
     </div>
   </div>
 
+  <!-- ===== TAB OTRO MOVIMIENTO (gerente, con PIN) ===== -->
+  <div id="panelMov" style="display:none;">
+    <div class="card" id="pinCard">
+      <label style="margin-top:0;">PIN del gerente</label>
+      <input type="password" id="fPin" inputmode="numeric" placeholder="••••" onkeydown="if(event.key==='Enter') entrarPin()">
+      <div class="sub" style="margin-top:6px;">Esta sección es para cargar movimientos sin factura: sueldos, adelantos, retiros de utilidades, gastos sin comprobante, préstamos, DGI y BPS.</div>
+      <button class="btn btn-primary" onclick="entrarPin()">Entrar</button>
+    </div>
+    <div class="card" id="movCard" style="display:none;">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <b>Cargar otro movimiento</b>
+        <button class="link" onclick="salirPin()">Salir (bloquear)</button>
+      </div>
+      <label>Tipo de movimiento</label>
+      <select id="mTipo" onchange="sugerirConcepto()">
+        <option value="">Elegí el tipo...</option>
+        <option>Sueldo</option><option>Adelanto de sueldo</option><option>Retiro de utilidades</option>
+        <option>Gasto sin comprobante</option><option>Préstamo</option><option>DGI</option><option>BPS</option><option>Otro</option>
+      </select>
+      <label>Concepto (como figura en la base)</label>
+      <input type="text" id="mConcepto" list="conceptosList" placeholder="Ej: Sueldos, Ganancia, Gastos...">
+      <datalist id="conceptosList"></datalist>
+      <label>Detalle</label>
+      <input type="text" id="mDetalle" placeholder="Ej: Juan Pérez – noviembre · nafta camioneta">
+      <div class="row2">
+        <div><label>Fecha</label><input type="date" id="mFecha"></div>
+        <div><label>Forma de pago</label>
+          <select id="mForma"><option>Contado</option><option>Transferencia</option><option>Caja</option></select></div>
+      </div>
+      <div class="row2">
+        <div><label>Moneda</label><select id="mMoneda"><option value="UYU">UYU</option><option value="USD">USD</option></select></div>
+        <div><label>Importe</label><input type="number" step="0.01" id="mImporte" placeholder="0.00"></div>
+      </div>
+      <label>Foto del recibo o vale (opcional)</label>
+      <button class="btn-cam" style="width:100%;" onclick="document.getElementById('mFoto').click()">📎 Adjuntar foto</button>
+      <input type="file" id="mFoto" accept="image/*">
+      <div id="mFotoInfo" class="sub" style="margin-top:4px;"></div>
+      <button class="btn btn-primary" id="btnMov" onclick="guardarMovimiento()">Guardar movimiento</button>
+    </div>
+    <div id="movStatus"></div>
+  </div>
+
   <!-- ===== TAB LISTA ===== -->
   <div id="panelLista" style="display:none;">
     <div class="toolbar">
-      <input type="text" id="filtroTexto" placeholder="Buscar proveedor..." oninput="renderLista(true)">
+      <input type="text" id="filtroTexto" placeholder="Buscar..." oninput="renderLista(true)">
+      <select id="filtroTipo" onchange="renderLista(true)">
+        <option value="">Todo</option><option value="Factura">Solo facturas</option><option value="Nota de crédito">Solo notas de crédito</option><option value="otros">Solo otros movimientos</option>
+      </select>
       <button class="btn btn-secondary" style="margin:0; width:auto; padding:9px 14px; font-size:13px;" onclick="descargarCSV()">Descargar CSV</button>
     </div>
     <div class="count" id="countLbl"></div>
     <div class="card" style="padding:0; overflow-x:auto;">
       <table>
         <thead>
-          <tr><th>Fecha</th><th>Proveedor</th><th>N°</th><th class="num">Importe</th><th>Forma de pago</th><th></th></tr>
+          <tr><th>Fecha</th><th>Proveedor / concepto</th><th>Tipo</th><th>N°</th><th class="num">Importe</th><th>Forma de pago</th><th></th></tr>
         </thead>
         <tbody id="tbodyFacturas"></tbody>
       </table>
@@ -303,8 +357,13 @@ document.getElementById('cfgScriptUrl').value = getScriptUrl();
 if(!getApiKey() || !urlScriptValida(getScriptUrl())) document.getElementById('configCard').style.display = 'block';
 
 // ---------- base de proveedores ----------
+let CONCEPTOS = [];      // todos los nombres de la base (incluye "Sin factura"), para Otro movimiento
 function aplicarBase(lista){
-  BASE = lista || []; POR_RUT = {}; POR_CLAVE = {};
+  lista = lista || [];
+  CONCEPTOS = lista.map(p=>p.nombre);
+  const dlc = document.getElementById('conceptosList'); dlc.innerHTML = '';
+  CONCEPTOS.slice().sort((a,b)=>a.localeCompare(b)).forEach(n=>{ const o=document.createElement('option'); o.value=n; dlc.appendChild(o); });
+  BASE = lista.filter(p=>!/sin factura/i.test(p.estado||'')); POR_RUT = {}; POR_CLAVE = {};
   BASE.forEach(p=>{
     POR_CLAVE[clave(p.nombre)] = p;
     const r = rut12(p.rut);
@@ -329,7 +388,7 @@ async function cargarProveedores(){
     info.textContent = `Base de proveedores: ${BASE.length} (actualizada · ${conRut} con RUT confirmado)`;
   }catch(err){
     console.warn(err);
-    info.textContent = BASE.length ? `Base de proveedores: ${BASE.length} (copia guardada en este dispositivo)` : '⚠️ No se pudo leer la base de proveedores: revisá ⚙️ Configuración.';
+    info.textContent = BASE.length ? `Base de proveedores: ${BASE.length} (copia guardada en este dispositivo)` : `⚠️ No se pudo leer la base de proveedores. Detalle: ${err.message || err}`;
   }
 }
 cargarProveedores();
@@ -353,13 +412,16 @@ async function capturarFoto(){
   if(w > h && w > max){ h = Math.round(h*max/w); w = max; } else if(h > max){ w = Math.round(w*max/h); h = max; }
   canvas.width = w; canvas.height = h; canvas.getContext('2d').drawImage(video,0,0,w,h);
   const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+  const completa = document.createElement('canvas');   // cuadro a resolución completa, para leer el QR
+  completa.width = video.videoWidth; completa.height = video.videoHeight;
+  completa.getContext('2d').drawImage(video, 0, 0);
   cerrarCamara();
-  await procesarImagen(dataUrl.split(',')[1], 'image/jpeg', 'Foto tomada con cámara');
+  await procesarImagen(dataUrl.split(',')[1], 'image/jpeg', 'Foto tomada con cámara', completa);
 }
 document.getElementById('fileInput').addEventListener('change', async e=>{
   const file = e.target.files[0]; if(!file) return;
   const r = await resizeImage(file, 1280);
-  await procesarImagen(r.base64, r.mediaType, file.name || 'Foto elegida');
+  await procesarImagen(r.base64, r.mediaType, file.name || 'Foto elegida', file);
 });
 function resizeImage(file, max){
   return new Promise((resolve,reject)=>{
@@ -374,16 +436,101 @@ function resizeImage(file, max){
     img.onerror = reject; reader.readAsDataURL(file);
   });
 }
-async function procesarImagen(base64, mediaType, nombre){
+// ---- Código QR de DGI (e-Factura) ----
+// El QR de los CFE trae: RUT emisor, tipo de CFE, serie, número, total, fecha y código de seguridad.
+// Si la foto lo tiene, esos datos se toman del QR (son exactos) y Gemini completa el resto.
+const CFE_NOTA_CREDITO = ['102','112','122','132','142','152'];
+let ultimoQR = null;
+function parsearQRDGI(txt){
+  const m = String(txt || '').match(/consultaQR\/cfe\?(.+)$/i);
+  if(!m) return null;
+  let s = m[1].trim(); try{ s = decodeURIComponent(s); }catch(e){}
+  const p = s.split(',').map(x=>x.trim());
+  if(p.length < 6) return null;
+  const f = (p[5] || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  return {
+    rut: (p[0]||'').replace(/\D/g,''), tipoCFE: p[1], serie: p[2], numero: (p[3]||'').replace(/\D/g,''),
+    total: parseFloat(p[4]), fecha: f ? `${f[3]}-${f[2].padStart(2,'0')}-${f[1].padStart(2,'0')}` : '',
+    nc: CFE_NOTA_CREDITO.includes(p[1]), texto: txt
+  };
+}
+function cargarImagenQR(fuente){
+  return new Promise((resolve, reject)=>{
+    if(fuente instanceof HTMLCanvasElement){ resolve(fuente); return; }
+    const img = new Image();
+    img.onload = ()=>resolve(img); img.onerror = reject;
+    if(fuente instanceof Blob){ const u = URL.createObjectURL(fuente); img.src = u; }
+    else img.src = fuente;
+  });
+}
+async function decodificarRecorte(img, sx, sy, sw, sh, max){
+  const k = Math.min(1, max / Math.max(sw, sh));
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw*k); c.height = Math.round(sh*k);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  if('BarcodeDetector' in window){
+    try{
+      const det = new BarcodeDetector({ formats: ['qr_code'] });
+      const r = await det.detect(c);
+      if(r && r.length) return r.map(x=>x.rawValue).find(v=>/consultaQR/i.test(v)) || r[0].rawValue;
+    }catch(e){}
+  }
+  if(typeof jsQR === 'function'){
+    const d = ctx.getImageData(0, 0, c.width, c.height);
+    const r = jsQR(d.data, d.width, d.height, { inversionAttempts: 'attemptBoth' });
+    if(r && r.data) return r.data;
+  }
+  return null;
+}
+async function buscarQR(fuente){
+  try{
+    if(!fuente) return null;
+    const img = await cargarImagenQR(fuente);
+    const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+    // Toda la hoja, y después la mitad de abajo (donde suele estar el QR de DGI) con más detalle
+    const intentos = [[0,0,W,H,1600],[0,H*0.45,W,H*0.55,1800],[0,H*0.5,W*0.55,H*0.5,1400],[0,0,W*0.55,H*0.5,1400]];
+    for(const [x,y,w,h,mx] of intentos){
+      const t = await decodificarRecorte(img, x, y, w, h, mx);
+      const q = t && parsearQRDGI(t);
+      if(q) return q;
+    }
+  }catch(e){ console.warn('QR', e); }
+  return null;
+}
+function combinarConQR(data, qr){
+  const d = Object.assign({}, data || {});
+  if(qr.rut) d.rut = qr.rut;
+  if(qr.numero) d.numero_factura = qr.numero;
+  if(qr.fecha) d.fecha = qr.fecha;
+  if(!isNaN(qr.total)) d.importe_total = Math.abs(qr.total);
+  if(qr.nc) d.tipo_documento = 'Nota de crédito';
+  return d;
+}
+function avisoQR(qr){
+  return `<div class="status ok" style="margin-top:6px;">🔳 Código QR de DGI leído: RUT, N°, fecha e importe tomados del QR (datos exactos).${qr.nc ? ' <b>Es una NOTA DE CRÉDITO.</b>' : ''}</div>`;
+}
+
+async function procesarImagen(base64, mediaType, nombre, fuenteQR){
   currentPhotoBase64 = base64;
   document.getElementById('previewWrap').innerHTML = `<div class="preview"><img src="data:${mediaType};base64,${base64}"><div class="info">${escapeHtml(nombre)}</div></div>`;
   const st = document.getElementById('statusWrap');
   st.innerHTML = `<div class="status busy"><div class="spinner"></div> Leyendo factura...</div>`;
   document.getElementById('formCard').style.display = 'none';
   try{
-    const data = await leerFactura(base64, mediaType);
+    ultimoQR = null;
+    const qrP = buscarQR(fuenteQR || ('data:' + mediaType + ';base64,' + base64));
+    let data, errGemini = null;
+    try{ data = await leerFactura(base64, mediaType); }catch(e){ errGemini = e; data = {}; }
+    const qr = await qrP;
+    if(qr){ ultimoQR = qr; data = combinarConQR(data, qr); }
+    else if(errGemini) throw errGemini;
     llenarFormulario(data);
+    if(qr && qr.nc && !document.getElementById('tipoDocRow')){
+      const c = document.getElementById('fComentario'); if(c && !c.value) c.value = 'Nota de crédito';
+    }
     st.innerHTML = `<div class="status ok">✓ Datos leídos. Confirmá el proveedor y revisá los datos antes de guardar.</div>`;
+    if(ultimoQR) st.insertAdjacentHTML('beforeend', avisoQR(ultimoQR));
   }catch(err){
     console.error(err);
     st.innerHTML = `<div class="status warn">No se pudo leer automáticamente: ${escapeHtml(err.message||String(err))}</div>`;
@@ -402,7 +549,8 @@ async function leerFactura(base64, mediaType){
   "numero_factura": "número de factura, solo dígitos si es posible",
   "fecha": "fecha de emisión AAAA-MM-DD (las facturas son recientes: el año actual es ${new Date().getFullYear()}; mirá bien el año)",
   "moneda": "UYU o USD",
-  "importe_total": número decimal del total a pagar, sin símbolo ni separador de miles,
+  "importe_total": número decimal POSITIVO del total del comprobante, sin símbolo ni separador de miles,
+  "tipo_documento": "Nota de crédito si el comprobante dice Nota de Crédito (o e-Nota de Crédito, NC); si no, Factura",
   "proveedor_base": "cuál de los nombres de la LISTA corresponde a este proveedor, copiado EXACTO como figura en la lista (sin lo que está entre paréntesis), o null si ninguno corresponde"
 }
 Para "proveedor_base" usá la razón social, el nombre de fantasía, el logo, las marcas de los productos y cualquier pista de la factura (ej: Montevideo Refrescos = Coca Cola; Cooperativa Nacional de Productores de Leche = Conaprole). Si no estás seguro, poné null.
@@ -460,7 +608,8 @@ function llenarFormulario(data){
   document.getElementById('fNumero').value = data.numero_factura || '';
   document.getElementById('fFecha').value = data.fecha || '';
   document.getElementById('fMoneda').value = data.moneda === 'USD' ? 'USD' : 'UYU';
-  document.getElementById('fImporte').value = data.importe_total || '';
+  document.getElementById('fImporte').value = data.importe_total ? Math.abs(Number(data.importe_total)) : '';
+  setTipoDoc(/nota\s*de\s*cr/i.test(String(data.tipo_documento||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'')) ? 'Nota de crédito' : 'Factura');
   document.getElementById('fMetodo').value = '';
   document.getElementById('fComentario').value = '';
   document.getElementById('metodoHint').innerHTML = '';
@@ -575,6 +724,15 @@ function mostrarAvisoFecha(){
   document.getElementById('fechaHint').innerHTML = msg ? `<span class="aviso">⚠️ ${msg} Revisá el año contra la factura.</span>` : '';
 }
 
+// ---------- tipo de comprobante ----------
+function getTipoDoc(){ const s = document.querySelector('#tipoDocRow .pill.selected'); return s ? s.dataset.val : 'Factura'; }
+function setTipoDoc(v){
+  document.querySelectorAll('#tipoDocRow .pill').forEach(x=>x.classList.toggle('selected', x.dataset.val===v));
+  document.getElementById('tipoDocHint').innerHTML = v==='Nota de crédito'
+    ? '<span class="aviso">↩️ Nota de crédito: se guarda en negativo y se resta del total del proveedor. Poné el importe en positivo.</span>' : '';
+}
+function elegirTipoDoc(el){ setTipoDoc(el.dataset.val); }
+
 // ---------- guardar ----------
 function resetForm(){
   document.getElementById('formCard').style.display = 'none';
@@ -599,7 +757,7 @@ async function guardarFactura(){
   btn.disabled = true; btn.textContent = 'Guardando...';
   const registro = {
     id: 'f' + Date.now() + Math.floor(Math.random()*1000),
-    proveedor: elegido.nombre, nuevo: elegido.nuevo,
+    proveedor: elegido.nombre, nuevo: elegido.nuevo, tipoDoc: getTipoDoc(),
     razon: leido.razon, rut,
     numero: document.getElementById('fNumero').value.trim(),
     fecha: document.getElementById('fFecha').value,
@@ -614,7 +772,7 @@ async function guardarFactura(){
     let res = await leerJSON(await fetch(url, { method:'POST', body: JSON.stringify({ accion:'guardar', registro }) }));
     if(!res.ok && res.duplicado){
       const d = res.detalle || {};
-      const seguir = confirm(`⚠️ Esta factura ya está cargada.\n\n${d.proveedor||''} · N° ${registro.numero}\nCargada el ${d.cargada||''} por ${d.moneda||''} ${d.importe ?? ''}\n\nNo la cargues de nuevo salvo que sea otra factura distinta.\n¿Guardarla igual?`);
+      const seguir = confirm(`⚠️ Esta ${(d.tipo||'factura').toLowerCase()} ya está cargada.\n\n${d.proveedor||''} · N° ${registro.numero}\nCargada el ${d.cargada||''} por ${d.moneda||''} ${d.importe ?? ''}\n\nNo la cargues de nuevo salvo que sea otra factura distinta.\n¿Guardarla igual?`);
       if(!seguir){ btn.disabled = false; btn.textContent = 'Guardar factura'; return; }
       res = await leerJSON(await fetch(url, { method:'POST', body: JSON.stringify({ accion:'guardar', registro, forzar:true }) }));
     }
@@ -622,7 +780,7 @@ async function guardarFactura(){
     if(res.aviso) alert('Factura guardada.\n\n' + res.aviso);
     else if(res.proveedorNuevo) alert(`Factura guardada.\n\n"${registro.proveedor}" quedó como proveedor nuevo, pendiente de revisión de administración.`);
     resetForm();
-    document.getElementById('statusWrap').innerHTML = `<div class="status ok">✓ Factura guardada: ${escapeHtml(registro.proveedor)} · ${registro.moneda} ${Number(registro.importe).toLocaleString('es-UY',{minimumFractionDigits:2})}. Ya podés cargar la siguiente.</div>`;
+    document.getElementById('statusWrap').innerHTML = `<div class="status ok">✓ ${registro.tipoDoc} guardada: ${escapeHtml(registro.proveedor)} · ${registro.moneda} ${((registro.tipoDoc==='Nota de crédito'?-1:1)*Number(registro.importe)).toLocaleString('es-UY',{minimumFractionDigits:2})}. Ya podés cargar la siguiente.</div>`;
     window.scrollTo({ top:0, behavior:'smooth' });
     cargarProveedores();
   }catch(err){
@@ -635,11 +793,81 @@ async function guardarFactura(){
 // ---------- ver cargadas ----------
 let CARGADAS = [];
 function showTab(t){
-  document.getElementById('tabCargar').classList.toggle('active', t==='cargar');
-  document.getElementById('tabLista').classList.toggle('active', t==='lista');
-  document.getElementById('panelCargar').style.display = t==='cargar' ? 'block':'none';
-  document.getElementById('panelLista').style.display = t==='lista' ? 'block':'none';
+  [['cargar','tabCargar','panelCargar'],['mov','tabMov','panelMov'],['lista','tabLista','panelLista']].forEach(([k,tab,panel])=>{
+    document.getElementById(tab).classList.toggle('active', t===k);
+    document.getElementById(panel).style.display = t===k ? 'block':'none';
+  });
   if(t==='lista') renderLista();
+  if(t==='mov') mostrarMov();
+}
+
+// ---------- otro movimiento (gerente) ----------
+const CLAVE_PIN = 'pin_aya';
+let movFoto = null;
+function getPin(){ try{ return localStorage.getItem(CLAVE_PIN) || ''; }catch(e){ return ''; } }
+function mostrarMov(){
+  const ok = !!getPin();
+  document.getElementById('pinCard').style.display = ok ? 'none' : 'block';
+  document.getElementById('movCard').style.display = ok ? 'block' : 'none';
+  if(ok && !document.getElementById('mFecha').value) document.getElementById('mFecha').value = new Date().toLocaleDateString('en-CA');
+}
+async function entrarPin(){
+  const pin = document.getElementById('fPin').value.trim();
+  if(!pin) return;
+  try{
+    const res = await leerJSON(await fetch(getScriptUrl() + '?accion=pin&pin=' + encodeURIComponent(pin)));
+    if(!res.ok){ alert('PIN incorrecto.'); return; }
+    localStorage.setItem(CLAVE_PIN, pin);
+    document.getElementById('fPin').value = '';
+    mostrarMov();
+  }catch(err){ alert('No se pudo verificar el PIN: ' + err.message); }
+}
+function salirPin(){ try{ localStorage.removeItem(CLAVE_PIN); }catch(e){} mostrarMov(); }
+const CONCEPTO_POR_TIPO = {
+  'Sueldo':['Sueldos'], 'Adelanto de sueldo':['Adelanto Sueldo'], 'Retiro de utilidades':['Ganancia'],
+  'Gasto sin comprobante':['Gastos'], 'Préstamo':['Prestamo','Préstamo'], 'DGI':['DGI'], 'BPS':['BPS']
+};
+function sugerirConcepto(){
+  const tipo = document.getElementById('mTipo').value;
+  const cands = CONCEPTO_POR_TIPO[tipo] || [];
+  let n = '';
+  for(const c of cands){ const f = CONCEPTOS.find(x=>clave(x)===clave(c)); if(f){ n = f; break; } }
+  if(!n && cands.length) n = cands[0];
+  document.getElementById('mConcepto').value = n;
+}
+document.getElementById('mFoto').addEventListener('change', async e=>{
+  const file = e.target.files[0]; if(!file){ movFoto = null; return; }
+  movFoto = (await resizeImage(file, 1280)).base64;
+  document.getElementById('mFotoInfo').textContent = '📎 ' + (file.name || 'Foto adjunta');
+});
+async function guardarMovimiento(){
+  const tipo = document.getElementById('mTipo').value;
+  const concepto = document.getElementById('mConcepto').value.trim();
+  const importe = document.getElementById('mImporte').value;
+  const fecha = document.getElementById('mFecha').value;
+  if(!tipo){ alert('Elegí el tipo de movimiento.'); return; }
+  if(!concepto){ alert('Falta el concepto.'); return; }
+  if(!importe){ alert('Falta el importe.'); return; }
+  if(!fecha){ alert('Falta la fecha.'); return; }
+  const aviso = controlarFecha(fecha);
+  if(aviso && !confirm(aviso + '\n\n¿La fecha está bien?')) return;
+  if(!CONCEPTOS.some(x=>clave(x)===clave(concepto)) && !confirm(`"${concepto}" no está en la base de proveedores.\n\nSe va a guardar igual, pero en el Excel no va a encontrar banco ni forma de pago. ¿Seguir?`)) return;
+  const btn = document.getElementById('btnMov'); btn.disabled = true; btn.textContent = 'Guardando...';
+  const registro = { id: 'm' + Date.now() + Math.floor(Math.random()*1000), tipo, concepto,
+    detalle: document.getElementById('mDetalle').value.trim(), fecha,
+    forma: document.getElementById('mForma').value, moneda: document.getElementById('mMoneda').value,
+    importe: parseFloat(importe), foto: movFoto };
+  try{
+    const res = await leerJSON(await fetch(getScriptUrl(), { method:'POST', body: JSON.stringify({ accion:'movimiento', registro, pin: getPin() }) }));
+    if(!res.ok){
+      if(/PIN/i.test(res.error||'')){ salirPin(); }
+      throw new Error(res.error || 'Error al guardar');
+    }
+    document.getElementById('movStatus').innerHTML = `<div class="status ok">✓ Guardado: ${escapeHtml(tipo)} · ${escapeHtml(concepto)} · ${registro.moneda} ${Number(registro.importe).toLocaleString('es-UY',{minimumFractionDigits:2})}</div>`;
+    ['mTipo','mConcepto','mDetalle','mImporte'].forEach(id=>document.getElementById(id).value='');
+    document.getElementById('mFoto').value=''; movFoto = null; document.getElementById('mFotoInfo').textContent='';
+  }catch(err){ alert('No se pudo guardar: ' + err.message); }
+  btn.disabled = false; btn.textContent = 'Guardar movimiento';
 }
 async function cargarTodas(){
   try{
@@ -652,28 +880,34 @@ async function cargarTodas(){
 async function renderLista(soloFiltrar){
   const tbody = document.getElementById('tbodyFacturas');
   if(!soloFiltrar){
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--muted); padding:16px;">Cargando...</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--muted); padding:16px;">Cargando...</td></tr>`;
     CARGADAS = await cargarTodas();
   }
   const f = clave(document.getElementById('filtroTexto').value);
-  const regs = f ? CARGADAS.filter(r=>clave(r.proveedor).includes(f)) : CARGADAS;
-  document.getElementById('countLbl').textContent = `${regs.length} factura(s)`;
+  const ft = document.getElementById('filtroTipo').value;
+  const regs = CARGADAS.filter(r=>(!f || clave(r.proveedor + ' ' + (r.comentario||'')).includes(f))
+    && (!ft || (ft==='otros' ? !['Factura','Nota de crédito'].includes(r.tipo||'Factura') : (r.tipo||'Factura')===ft)));
+  document.getElementById('countLbl').textContent = `${regs.length} registro(s)`;
   document.getElementById('emptyMsg').style.display = regs.length ? 'none' : 'block';
   tbody.innerHTML = regs.map(r=>`<tr>
-    <td>${escapeHtml(r.fecha||'—')}</td><td>${escapeHtml(r.proveedor)}</td><td>${escapeHtml(r.numero||'—')}</td>
+    <td>${escapeHtml(r.fecha||'—')}</td><td>${escapeHtml(r.proveedor)}${r.tipo && r.tipo!=='Factura' && r.comentario ? '<br><span class="sub">'+escapeHtml(r.comentario)+'</span>' : ''}</td>
+    <td>${escapeHtml(r.tipo||'Factura')}</td><td>${escapeHtml(r.numero||'—')}</td>
     <td class="num">${escapeHtml(r.moneda)} ${Number(r.importe).toLocaleString('es-UY',{minimumFractionDigits:2})}</td>
     <td>${escapeHtml(r.metodo||'—')}</td>
     <td><button class="del" onclick="borrarFactura('${escapeHtml(r.id)}')">Borrar</button></td></tr>`).join('');
 }
 async function borrarFactura(id){
-  if(!confirm('¿Borrar esta factura?')) return;
-  try{ await fetch(getScriptUrl(), { method:'POST', body: JSON.stringify({ accion:'borrar', id }) }); }catch(e){ console.error(e); }
+  if(!confirm('¿Borrar este registro?')) return;
+  try{
+    const res = await leerJSON(await fetch(getScriptUrl(), { method:'POST', body: JSON.stringify({ accion:'borrar', id, pin: getPin() }) }));
+    if(!res.ok) alert(res.error || 'No se pudo borrar.');
+  }catch(e){ console.error(e); }
   renderLista();
 }
 async function descargarCSV(){
   const regs = CARGADAS.length ? CARGADAS : await cargarTodas();
-  const headers = ['Proveedor','Forma de pago','Fecha Factura','Factura','Moneda','Importe','Vencimiento','RUT','Razon social','Comentario'];
-  const rows = regs.map(r=>[r.proveedor, r.metodo, r.fecha, r.numero, r.moneda, r.importe, r.vencimiento, r.rut, r.razon, r.comentario]);
+  const headers = ['Tipo','Proveedor','Forma de pago','Fecha Factura','Factura','Moneda','Importe','Vencimiento','RUT','Razon social','Comentario'];
+  const rows = regs.map(r=>[r.tipo||'Factura', r.proveedor, r.metodo, r.fecha, r.numero, r.moneda, r.importe, r.vencimiento, r.rut, r.razon, r.comentario]);
   let csv = '﻿' + headers.join(';') + '\n' + rows.map(row=>row.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(';')).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8;'}));
