@@ -154,6 +154,7 @@
       </div>
       <div id="camaraWrap" style="display:none;">
         <video id="video" autoplay playsinline></video>
+        <div id="qrVivo" style="font-size:12.5px; color:#767061; margin-top:6px;"></div>
         <div class="camrow" style="margin-top:8px;">
           <button class="btn-cam btn-cam-primary" onclick="capturarFoto()">Capturar</button>
           <button class="btn-cam" onclick="cerrarCamara()">Cancelar</button>
@@ -398,11 +399,12 @@ let currentPhotoBase64 = null, cameraStream = null;
 async function abrirCamara(){
   try{
     cameraStream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' } });
-    document.getElementById('video').srcObject = cameraStream;
+    document.getElementById('video').srcObject = cameraStream; iniciarEscaneoVivo();
     document.getElementById('camaraWrap').style.display = 'block';
   }catch(err){ alert('No se pudo abrir la cámara. Sacá la foto con la app Cámara y usá "Elegir imagen".'); }
 }
 function cerrarCamara(){
+  detenerEscaneoVivo();
   document.getElementById('camaraWrap').style.display = 'none';
   if(cameraStream){ cameraStream.getTracks().forEach(t=>t.stop()); cameraStream = null; }
 }
@@ -415,7 +417,9 @@ async function capturarFoto(){
   const completa = document.createElement('canvas');   // cuadro a resolución completa, para leer el QR
   completa.width = video.videoWidth; completa.height = video.videoHeight;
   completa.getContext('2d').drawImage(video, 0, 0);
+  const qrCam = qrVivo;
   cerrarCamara();
+  qrDeCamara = qrCam; qrVivo = null;
   await procesarImagen(dataUrl.split(',')[1], 'image/jpeg', 'Foto tomada con cámara', completa);
 }
 document.getElementById('fileInput').addEventListener('change', async e=>{
@@ -441,17 +445,37 @@ function resizeImage(file, max){
 // Si la foto lo tiene, esos datos se toman del QR (son exactos) y Gemini completa el resto.
 const CFE_NOTA_CREDITO = ['102','112','122','132','142','152'];
 let ultimoQR = null;
+// Fecha en cualquier formato habitual -> AAAA-MM-DD ('' si no se reconoce)
+function fechaISO(v){
+  const s = String(v || '').trim();
+  let m = s.match(/(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/);                     // 2026-12-05
+  if(m) return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;
+  m = s.match(/(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})/);                          // 05/12/2026, 5-12-26
+  if(m){ const a = m[3].length === 2 ? '20' + m[3] : m[3]; return `${a}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`; }
+  m = s.match(/^(\d{4})(\d{2})(\d{2})$/);                                           // 20261205
+  if(m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(/^(\d{2})(\d{2})(\d{4})$/);                                           // 05122026
+  if(m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return '';
+}
+// QR de DGI: ...consultaQR/cfe?RUT,tipoCFE,serie,número,total,fecha,código. Tolera importes con coma decimal y otros formatos de fecha.
 function parsearQRDGI(txt){
   const m = String(txt || '').match(/consultaQR\/cfe\?(.+)$/i);
   if(!m) return null;
   let s = m[1].trim(); try{ s = decodeURIComponent(s); }catch(e){}
-  const p = s.split(',').map(x=>x.trim());
-  if(p.length < 6) return null;
-  const f = (p[5] || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  const p = s.split(/[,;]/).map(x=>x.trim());
+  if(p.length < 5) return null;
+  // la fecha es el primer campo, después del número, que parece una fecha
+  let iF = -1;
+  for(let i = 4; i < p.length; i++){ if(fechaISO(p[i]) && /[-\/.]/.test(p[i]) || /^\d{8}$/.test(p[i]) && i > 4){ iF = i; break; } }
+  const totTxt = iF > 4 ? p.slice(4, iF).join('.') : (p[4] || '');
+  const total = parseFloat(String(totTxt).replace(/[^\d.\-]/g, ''));
+  const rut = String(p[0] || '').replace(/\D/g, '');
+  if(!rut) return null;
   return {
-    rut: (p[0]||'').replace(/\D/g,''), tipoCFE: p[1], serie: p[2], numero: (p[3]||'').replace(/\D/g,''),
-    total: parseFloat(p[4]), fecha: f ? `${f[3]}-${f[2].padStart(2,'0')}-${f[1].padStart(2,'0')}` : '',
-    nc: CFE_NOTA_CREDITO.includes(p[1]), texto: txt
+    rut: rut, tipoCFE: p[1], serie: p[2], numero: String(p[3] || '').replace(/\D/g, ''),
+    total: total, fecha: iF > 0 ? fechaISO(p[iF]) : '',
+    nc: ['102','112','122','132','142','152'].includes(p[1]), texto: txt
   };
 }
 function cargarImagenQR(fuente){
@@ -463,40 +487,92 @@ function cargarImagenQR(fuente){
     else img.src = fuente;
   });
 }
-async function decodificarRecorte(img, sx, sy, sw, sh, max){
-  const k = Math.min(1, max / Math.max(sw, sh));
-  const c = document.createElement('canvas');
-  c.width = Math.round(sw*k); c.height = Math.round(sh*k);
-  const ctx = c.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+// Lee un QR de un canvas: primero el lector del navegador, después jsQR, y por último con más contraste
+async function decodificarCanvas(c, rapido){
   if('BarcodeDetector' in window){
     try{
-      const det = new BarcodeDetector({ formats: ['qr_code'] });
-      const r = await det.detect(c);
+      const r = await new BarcodeDetector({ formats: ['qr_code'] }).detect(c);
       if(r && r.length) return r.map(x=>x.rawValue).find(v=>/consultaQR/i.test(v)) || r[0].rawValue;
     }catch(e){}
   }
   if(typeof jsQR === 'function'){
+    const ctx = c.getContext('2d', { willReadFrequently: true });
     const d = ctx.getImageData(0, 0, c.width, c.height);
-    const r = jsQR(d.data, d.width, d.height, { inversionAttempts: 'attemptBoth' });
+    let r = jsQR(d.data, d.width, d.height, { inversionAttempts: rapido ? 'dontInvert' : 'attemptBoth' });
+    if(r && r.data) return r.data;
+    if(rapido) return null;
+    // fotos con poca luz o lavadas: pasar a blanco y negro puro y probar de nuevo
+    const p = d.data; let min = 255, max = 0;
+    for(let i=0;i<p.length;i+=4){ const g = p[i]*0.3 + p[i+1]*0.59 + p[i+2]*0.11; if(g<min) min=g; if(g>max) max=g; }
+    const umbral = min + Math.max(1, max-min) * 0.5;
+    for(let i=0;i<p.length;i+=4){ const g = p[i]*0.3 + p[i+1]*0.59 + p[i+2]*0.11; p[i] = p[i+1] = p[i+2] = g < umbral ? 0 : 255; }
+    r = jsQR(p, d.width, d.height, { inversionAttempts: 'dontInvert' });
     if(r && r.data) return r.data;
   }
   return null;
+}
+async function decodificarRecorte(img, sx, sy, sw, sh, max){
+  const k = max / Math.max(sw, sh);            // achica fotos grandes y agranda recortes chicos
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(sw*k)); c.height = Math.max(1, Math.round(sh*k));
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return decodificarCanvas(c, false);
 }
 async function buscarQR(fuente){
   try{
     if(!fuente) return null;
     const img = await cargarImagenQR(fuente);
-    const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
-    // Toda la hoja, y después la mitad de abajo (donde suele estar el QR de DGI) con más detalle
-    const intentos = [[0,0,W,H,1600],[0,H*0.45,W,H*0.55,1800],[0,H*0.5,W*0.55,H*0.5,1400],[0,0,W*0.55,H*0.5,1400]];
+    const W = img.naturalWidth || img.videoWidth || img.width, H = img.naturalHeight || img.videoHeight || img.height;
+    // Toda la hoja; después la parte de abajo (donde suele estar el QR de DGI), los cuatro cuartos y el centro
+    const intentos = [
+      [0,0,W,H,1600], [0,H*0.4,W,H*0.6,1800], [0,H*0.66,W,H*0.34,1400],
+      [0,H*0.5,W*0.55,H*0.5,1400], [W*0.45,H*0.5,W*0.55,H*0.5,1400],
+      [0,0,W*0.55,H*0.5,1400], [W*0.45,0,W*0.55,H*0.5,1400], [W*0.2,H*0.2,W*0.6,H*0.6,1400], [0,0,W,H,1000]
+    ];
     for(const [x,y,w,h,mx] of intentos){
       const t = await decodificarRecorte(img, x, y, w, h, mx);
       const q = t && parsearQRDGI(t);
       if(q) return q;
     }
+    // Fotos grandes del celular: un último intento de la mitad de abajo con más resolución
+    if(Math.max(W, H) > 1800){
+      for(const [x,y,w,h] of [[0,H*0.45,W,H*0.55],[0,H*0.3,W,H*0.4]]){
+        const t = await decodificarRecorte(img, x, y, w, h, 2600);
+        const q = t && parsearQRDGI(t);
+        if(q) return q;
+      }
+    }
   }catch(e){ console.warn('QR', e); }
   return null;
+}
+
+// ---- Escaneo en vivo: mientras la cámara está abierta busca el QR; cuando lo lee, avisa ----
+let qrVivo = null, qrDeCamara = null, escaneoVivo = null;
+function avisoVivo(html, ok){
+  const el = document.getElementById('qrVivo'); if(!el) return;
+  el.innerHTML = html; el.style.color = ok ? '#2f5c39' : '#767061'; el.style.fontWeight = ok ? '700' : '400';
+}
+function detenerEscaneoVivo(){ if(escaneoVivo){ clearInterval(escaneoVivo); escaneoVivo = null; } }
+function iniciarEscaneoVivo(){
+  detenerEscaneoVivo(); qrVivo = null;
+  avisoVivo('🔳 Buscando el código QR… acercá la factura si no lo encuentra.', false);
+  const video = document.getElementById('video');
+  let ocupado = false;
+  escaneoVivo = setInterval(async ()=>{
+    if(ocupado || qrVivo || !cameraStream || !video || !video.videoWidth) return;
+    ocupado = true;
+    try{
+      const W = video.videoWidth, H = video.videoHeight, k = Math.min(1, 1000/Math.max(W,H));
+      const c = document.createElement('canvas'); c.width = Math.round(W*k); c.height = Math.round(H*k);
+      c.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0, c.width, c.height);
+      const t = await decodificarCanvas(c, true);
+      const q = t && parsearQRDGI(t);
+      if(q){ qrVivo = q; detenerEscaneoVivo(); avisoVivo('✓ Código QR leído. Ahora encuadrá la factura entera y tocá <b>Capturar</b>.', true); }
+    }catch(e){}
+    ocupado = false;
+  }, 350);
 }
 function combinarConQR(data, qr){
   const d = Object.assign({}, data || {});
@@ -511,32 +587,65 @@ function avisoQR(qr){
   return `<div class="status ok" style="margin-top:6px;">🔳 Código QR de DGI leído: RUT, N°, fecha e importe tomados del QR (datos exactos).${qr.nc ? ' <b>Es una NOTA DE CRÉDITO.</b>' : ''}</div>`;
 }
 
+let lecturaId = 0;
 async function procesarImagen(base64, mediaType, nombre, fuenteQR){
   currentPhotoBase64 = base64;
+  const miId = ++lecturaId;
   document.getElementById('previewWrap').innerHTML = `<div class="preview"><img src="data:${mediaType};base64,${base64}"><div class="info">${escapeHtml(nombre)}</div></div>`;
   const st = document.getElementById('statusWrap');
-  st.innerHTML = `<div class="status busy"><div class="spinner"></div> Leyendo factura...</div>`;
+  st.innerHTML = `<div class="status busy"><div class="spinner"></div> 🔳 Buscando el código QR de la factura...</div>`;
   document.getElementById('formCard').style.display = 'none';
+
+  // 1) Primero el QR de DGI (datos exactos)
+  const qrCam = qrDeCamara; qrDeCamara = null;
+  ultimoQR = await buscarQR(fuenteQR || ('data:' + mediaType + ';base64,' + base64)) || qrCam;
+  if(miId !== lecturaId) return;
+  if(ultimoQR){
+    const qr = ultimoQR;
+    llenarFormulario(combinarConQR({ moneda: 'UYU' }, qr));      // si el RUT está en la base, el proveedor se reconoce solo
+    st.innerHTML = `<div class="status ok">🔳 Datos tomados del código QR de DGI (RUT, N°, fecha e importe exactos).${qr.nc ? ' <b>Es una NOTA DE CRÉDITO.</b>' : ''}</div>
+      <div class="status busy" id="qrCompletando" style="margin-top:6px;"><div class="spinner"></div> ${elegido ? 'Revisando la moneda en la foto...' : 'Buscando el nombre del proveedor en la foto...'} (ya podés completar el resto)</div>`;
+    document.getElementById('formCard').style.display = 'block';
+    completarConFoto(miId, base64, mediaType, qr);
+    return;
+  }
+
+  // 2) Sin QR: se lee toda la factura de la foto
+  st.innerHTML = `<div class="status busy"><div class="spinner"></div> No tiene código QR (o no se pudo leer). Leyendo la factura...</div>`;
   try{
-    ultimoQR = null;
-    const qrP = buscarQR(fuenteQR || ('data:' + mediaType + ';base64,' + base64));
-    let data, errGemini = null;
-    try{ data = await leerFactura(base64, mediaType); }catch(e){ errGemini = e; data = {}; }
-    const qr = await qrP;
-    if(qr){ ultimoQR = qr; data = combinarConQR(data, qr); }
-    else if(errGemini) throw errGemini;
+    const data = await leerFactura(base64, mediaType);
+    if(miId !== lecturaId) return;
     llenarFormulario(data);
-    if(qr && qr.nc && !document.getElementById('tipoDocRow')){
-      const c = document.getElementById('fComentario'); if(c && !c.value) c.value = 'Nota de crédito';
-    }
-    st.innerHTML = `<div class="status ok">✓ Datos leídos. Confirmá el proveedor y revisá los datos antes de guardar.</div>`;
-    if(ultimoQR) st.insertAdjacentHTML('beforeend', avisoQR(ultimoQR));
+    st.innerHTML = `<div class="status ok">✓ Datos leídos de la foto (sin código QR). Confirmá el proveedor y revisá los datos antes de guardar.</div>`;
   }catch(err){
+    if(miId !== lecturaId) return;
     console.error(err);
     st.innerHTML = `<div class="status warn">No se pudo leer automáticamente: ${escapeHtml(err.message||String(err))}</div>`;
     llenarFormulario({});
   }
   document.getElementById('formCard').style.display = 'block';
+}
+
+// Después del QR: la foto completa el nombre del proveedor (si el RUT no estaba en la base) y la moneda. No pisa los datos del QR.
+async function completarConFoto(miId, base64, mediaType, qr){
+  let data = null;
+  try{ data = await leerFactura(base64, mediaType); }catch(e){ console.warn(e); }
+  if(miId !== lecturaId) return;
+  const el = document.getElementById('qrCompletando');
+  if(!data){ if(el) el.outerHTML = elegido ? '' : `<div class="status warn" style="margin-top:6px;">No se pudo leer el nombre del proveedor: elegilo de la lista.</div>`; return; }
+  const msgs = [];
+  const escribiendo = document.activeElement && ['buscaProv','nombreNuevo'].includes(document.activeElement.id);
+  if(!elegido && !escribiendo){
+    leido.razon = data.proveedor || leido.razon;
+    const s = buscarSugerencia(Object.assign({}, data, { rut: qr.rut }));
+    sugerido = s ? s.prov : null;
+    modoProv = sugerido ? 'confirmar' : (modoProv === 'nuevo' ? 'nuevo' : 'elegir');
+    dibujarProveedor();
+    if(data.proveedor) msgs.push(`En la factura dice: <b>${escapeHtml(data.proveedor)}</b>`);
+  } else if(!leido.razon && data.proveedor){ leido.razon = data.proveedor; dibujarProveedor(); }
+  const fM = document.getElementById('fMoneda');
+  if(data.moneda === 'USD' && fM && fM.value === 'UYU'){ fM.value = 'USD'; msgs.push('<b>Moneda: USD</b> (revisalo)'); }
+  if(el) el.outerHTML = msgs.length ? `<div class="status ok" style="margin-top:6px;">✓ Completado con la foto: ${msgs.join(' · ')}</div>` : '';
 }
 
 // ---------- lectura con Gemini ----------
